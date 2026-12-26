@@ -1,5 +1,5 @@
 import { Maximize2, Minimize2, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GraphEdge, GraphNode } from "../../api/eksploruj";
 
 interface SimNode extends GraphNode {
@@ -20,8 +20,8 @@ interface ForceGraphProps {
   overlaySlot?: React.ReactNode;
 }
 
-const WIDTH = 1140;
-const HEIGHT = 740;
+const WIDTH = 1200;
+const HEIGHT = 760;
 
 export function mediaTypeColor(mediaType: string): string {
   switch (mediaType) {
@@ -36,35 +36,45 @@ export function mediaTypeColor(mediaType: string): string {
   }
 }
 
-function computeRadius(node: GraphNode, minPct: number, maxPct: number): number {
+function computeRadius(node: GraphNode, minPct: number, maxPct: number, totalNodes: number): number {
   const span = Math.max(1, maxPct - minPct);
   const ratio = (node.popularity_pct - minPct) / span;
-  return Math.round(24 + ratio * 22); // 24px .. 46px
+  const scale = totalNodes > 50 ? 0.85 : 1;
+  return Math.round((20 + ratio * 20) * scale); // ~17px .. 40px
 }
 
 function runForceLayout(nodes: GraphNode[], edges: GraphEdge[]): SimNode[] {
   const count = Math.max(1, nodes.length);
   const pcts = nodes.map((n) => n.popularity_pct);
-  const minPct = pcts.length ? Math.min(...pcts) : 5;
+  const minPct = pcts.length ? Math.min(...pcts) : 1;
   const maxPct = pcts.length ? Math.max(...pcts) : 100;
 
+  // Golden-angle spiral initialization prevents initial clumping
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
   const simNodes: SimNode[] = nodes.map((n, idx) => {
-    const angle = (2 * Math.PI * idx) / count;
-    const ring = 125 + (idx % 3) * 90;
+    const r = 65 * Math.sqrt(idx + 1);
+    const theta = idx * goldenAngle;
     return {
       ...n,
-      x: WIDTH / 2 + Math.cos(angle) * ring,
-      y: HEIGHT / 2 + Math.sin(angle) * ring,
+      x: WIDTH / 2 + Math.cos(theta) * r,
+      y: HEIGHT / 2 + Math.sin(theta) * r,
       vx: 0,
       vy: 0,
-      radius: computeRadius(n, minPct, maxPct),
+      radius: computeRadius(n, minPct, maxPct, count),
     };
   });
 
   const byId = new Map(simNodes.map((n) => [n.id, n]));
-  const iterations = Math.min(200, Math.max(120, nodes.length * 4));
+  const degreeMap = new Map<string, number>();
+  for (const e of edges) {
+    degreeMap.set(e.source, (degreeMap.get(e.source) ?? 0) + 1);
+    degreeMap.set(e.target, (degreeMap.get(e.target) ?? 0) + 1);
+  }
+
+  const iterations = Math.min(200, Math.max(110, count * 2));
 
   for (let step = 0; step < iterations; step++) {
+    // 1. Short-range repulsion (keeps clusters compact instead of blowing outliers far away)
     for (let i = 0; i < simNodes.length; i++) {
       for (let j = i + 1; j < simNodes.length; j++) {
         const a = simNodes[i];
@@ -73,17 +83,20 @@ function runForceLayout(nodes: GraphNode[], edges: GraphEdge[]): SimNode[] {
         let dy = b.y - a.y;
         const distSq = dx * dx + dy * dy + 0.01;
         const dist = Math.sqrt(distSq);
-        const minDist = a.radius + b.radius + 62;
-        const repulse = (minDist * minDist * 0.55) / distSq;
-        dx = (dx / dist) * repulse;
-        dy = (dy / dist) * repulse;
-        a.vx -= dx;
-        a.vy -= dy;
-        b.vx += dx;
-        b.vy += dy;
+        const minDist = a.radius + b.radius + 54;
+        if (dist < minDist * 1.8) {
+          const repulse = (minDist * minDist * 0.3) / distSq;
+          dx = (dx / dist) * repulse;
+          dy = (dy / dist) * repulse;
+          a.vx -= dx;
+          a.vy -= dy;
+          b.vx += dx;
+          b.vy += dy;
+        }
       }
     }
 
+    // 2. Spring attraction along co-watched edges
     for (const edge of edges) {
       const src = byId.get(edge.source);
       const dst = byId.get(edge.target);
@@ -92,8 +105,8 @@ function runForceLayout(nodes: GraphNode[], edges: GraphEdge[]): SimNode[] {
       const dy = dst.y - src.y;
       const dist = Math.sqrt(dx * dx + dy * dy) || 1;
       const normalized = Math.min(1, edge.strength / 100);
-      const ideal = Math.max(145, 225 - normalized * 75);
-      const strength = 0.045 + normalized * 0.04;
+      const ideal = Math.max(125, 195 - normalized * 60);
+      const strength = 0.04 + normalized * 0.035;
       const force = (dist - ideal) * strength;
       const fx = (dx / dist) * force;
       const fy = (dy / dist) * force;
@@ -103,17 +116,89 @@ function runForceLayout(nodes: GraphNode[], edges: GraphEdge[]): SimNode[] {
       dst.vy -= fy;
     }
 
+    // 3. Strong radial pull toward center (stronger for isolated/low-degree nodes so nothing drifts away)
     for (const n of simNodes) {
-      n.vx += (WIDTH / 2 - n.x) * 0.012;
-      n.vy += (HEIGHT / 2 - n.y) * 0.012;
-      n.vx *= 0.82;
-      n.vy *= 0.82;
+      const deg = degreeMap.get(n.id) ?? 0;
+      const gravity = deg === 0 ? 0.065 : deg <= 2 ? 0.04 : 0.025;
+      n.vx += (WIDTH / 2 - n.x) * gravity;
+      n.vy += (HEIGHT / 2 - n.y) * gravity;
+      n.vx *= 0.78;
+      n.vy *= 0.78;
       n.x += n.vx;
       n.y += n.vy;
     }
   }
 
+  // 4. Compacting collision-resolution pass: pulls outliers inward while keeping zero overlap
+  for (let pass = 0; pass < 40; pass++) {
+    if (pass < 32) {
+      for (const n of simNodes) {
+        n.x += (WIDTH / 2 - n.x) * 0.035;
+        n.y += (HEIGHT / 2 - n.y) * 0.035;
+      }
+    }
+    let moved = false;
+    for (let i = 0; i < simNodes.length; i++) {
+      for (let j = i + 1; j < simNodes.length; j++) {
+        const a = simNodes[i];
+        const b = simNodes[j];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 0.001;
+        const minGap = a.radius + b.radius + 36;
+        if (dist < minGap) {
+          const push = (minGap - dist) * 0.55;
+          dx = (dx / dist) * push;
+          dy = (dy / dist) * push;
+          a.x -= dx;
+          a.y -= dy;
+          b.x += dx;
+          b.y += dy;
+          moved = true;
+        }
+      }
+    }
+    if (!moved && pass >= 32) break;
+  }
+
   return simNodes;
+}
+
+function computeFitTransform(simNodes: SimNode[]): { zoom: number; pan: { x: number; y: number } } {
+  if (simNodes.length === 0) {
+    return { zoom: 1, pan: { x: 0, y: 0 } };
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  for (const n of simNodes) {
+    const padX = Math.max(n.radius + 55, 75);
+    const padTop = n.radius + 20;
+    const padBottom = n.radius + 36;
+    if (n.x - padX < minX) minX = n.x - padX;
+    if (n.x + padX > maxX) maxX = n.x + padX;
+    if (n.y - padTop < minY) minY = n.y - padTop;
+    if (n.y + padBottom > maxY) maxY = n.y + padBottom;
+  }
+
+  const graphW = Math.max(100, maxX - minX);
+  const graphH = Math.max(100, maxY - minY);
+  const margin = 48;
+  const zoom = Math.min(
+    1.15,
+    Math.max(0.25, Math.min((WIDTH - margin * 2) / graphW, (HEIGHT - margin * 2) / graphH))
+  );
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  return {
+    zoom,
+    pan: {
+      x: WIDTH / 2 - cx * zoom,
+      y: HEIGHT / 2 - cy * zoom,
+    },
+  };
 }
 
 function curvedArcPath(x1: number, y1: number, x2: number, y2: number): string {
@@ -122,7 +207,7 @@ function curvedArcPath(x1: number, y1: number, x2: number, y2: number): string {
   const dx = x2 - x1;
   const dy = y2 - y1;
   const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-  const offset = Math.min(60, dist * 0.17);
+  const offset = Math.min(60, dist * 0.16);
   const cx = mx - (dy / dist) * offset;
   const cy = my + (dx / dist) * offset;
   return `M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`;
@@ -146,8 +231,18 @@ export default function ForceGraph({
   const [panStart, setPanStart] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
-    setSimNodes(runForceLayout(nodes, edges));
+    const laidOut = runForceLayout(nodes, edges);
+    setSimNodes(laidOut);
+    const fitted = computeFitTransform(laidOut);
+    setZoom(fitted.zoom);
+    setPan(fitted.pan);
   }, [nodes, edges]);
+
+  const resetView = useCallback(() => {
+    const fitted = computeFitTransform(simNodes);
+    setZoom(fitted.zoom);
+    setPan(fitted.pan);
+  }, [simNodes]);
 
   const nodeMap = useMemo(() => new Map(simNodes.map((n) => [n.id, n])), [simNodes]);
 
@@ -164,29 +259,47 @@ export default function ForceGraph({
     return set;
   }, [focusId, edges]);
 
-  const clientToGraph = (clientX: number, clientY: number) => {
+  const clientToSvg = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
-    if (!svg) return { x: 0, y: 0 };
+    if (!svg) return { x: 0, y: 0, scaleX: 1, scaleY: 1 };
     const rect = svg.getBoundingClientRect();
     const scaleX = WIDTH / rect.width;
     const scaleY = HEIGHT / rect.height;
-    const sx = (clientX - rect.left) * scaleX;
-    const sy = (clientY - rect.top) * scaleY;
     return {
-      x: (sx - pan.x) / zoom,
-      y: (sy - pan.y) / zoom,
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * scaleY,
+      scaleX,
+      scaleY,
     };
+  };
+
+  const zoomAroundCenter = (factor: number) => {
+    setZoom((prevZoom) => {
+      const nextZoom = Math.min(3.5, Math.max(0.2, Number((prevZoom * factor).toFixed(3))));
+      const ratio = nextZoom / prevZoom;
+      setPan((prevPan) => ({
+        x: WIDTH / 2 - (WIDTH / 2 - prevPan.x) * ratio,
+        y: HEIGHT / 2 - (HEIGHT / 2 - prevPan.y) * ratio,
+      }));
+      return nextZoom;
+    });
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (draggingNodeId) {
-      const pt = clientToGraph(e.clientX, e.clientY);
+      const svgPt = clientToSvg(e.clientX, e.clientY);
+      const gx = (svgPt.x - pan.x) / zoom;
+      const gy = (svgPt.y - pan.y) / zoom;
       setSimNodes((prev) =>
-        prev.map((n) => (n.id === draggingNodeId ? { ...n, x: pt.x, y: pt.y } : n))
+        prev.map((n) => (n.id === draggingNodeId ? { ...n, x: gx, y: gy } : n))
       );
     } else if (panStart) {
-      const dx = e.clientX - panStart.x;
-      const dy = e.clientY - panStart.y;
+      const svg = svgRef.current;
+      const rect = svg?.getBoundingClientRect();
+      const scaleX = rect ? WIDTH / rect.width : 1;
+      const scaleY = rect ? HEIGHT / rect.height : 1;
+      const dx = (e.clientX - panStart.x) * scaleX;
+      const dy = (e.clientY - panStart.y) * scaleY;
       setPan((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
       setPanStart({ x: e.clientX, y: e.clientY });
     }
@@ -199,13 +312,17 @@ export default function ForceGraph({
 
   const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 0.9;
-    setZoom((prev) => Math.min(3, Math.max(0.4, Number((prev * factor).toFixed(2)))));
-  };
-
-  const resetView = () => {
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
+    const factor = e.deltaY < 0 ? 1.15 : 0.87;
+    const svgPt = clientToSvg(e.clientX, e.clientY);
+    setZoom((prevZoom) => {
+      const nextZoom = Math.min(3.5, Math.max(0.2, Number((prevZoom * factor).toFixed(3))));
+      const ratio = nextZoom / prevZoom;
+      setPan((prevPan) => ({
+        x: svgPt.x - (svgPt.x - prevPan.x) * ratio,
+        y: svgPt.y - (svgPt.y - prevPan.y) * ratio,
+      }));
+      return nextZoom;
+    });
   };
 
   const activeAccent = focusNode ? mediaTypeColor(focusNode.media_type) : "#A855F7";
@@ -220,7 +337,7 @@ export default function ForceGraph({
       <div className="absolute right-4 top-4 z-20 flex items-center gap-2">
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.min(3, Number((z * 1.2).toFixed(2))))}
+          onClick={() => zoomAroundCenter(1.25)}
           title="Przybliż"
           className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-[#0C0E17]/85 text-neutral-200 backdrop-blur transition hover:border-white/50 hover:text-white"
         >
@@ -228,7 +345,7 @@ export default function ForceGraph({
         </button>
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.max(0.4, Number((z * 0.85).toFixed(2))))}
+          onClick={() => zoomAroundCenter(0.8)}
           title="Oddal"
           className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-[#0C0E17]/85 text-neutral-200 backdrop-blur transition hover:border-white/50 hover:text-white"
         >
@@ -237,7 +354,7 @@ export default function ForceGraph({
         <button
           type="button"
           onClick={resetView}
-          title="Resetuj widok"
+          title="Dopasuj mapę do ekranu"
           className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-[#0C0E17]/85 text-neutral-200 backdrop-blur transition hover:border-white/50 hover:text-white"
         >
           <RotateCcw className="h-4 w-4" />
@@ -256,7 +373,7 @@ export default function ForceGraph({
       {overlaySlot}
 
       <div className="pointer-events-none absolute bottom-3 left-4 z-10 text-[11px] text-neutral-500">
-        Najedź na tytuł, aby podświetlić powiązania &bull; Przeciągnij węzeł &bull; Scroll = zoom
+        Przeciągnij tło, aby przesuwać mapę &bull; Przeciągnij okładkę, aby przestawić węzeł &bull; Scroll = zoom
       </div>
 
       <svg
@@ -264,9 +381,7 @@ export default function ForceGraph({
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         className="h-full w-full cursor-grab select-none active:cursor-grabbing"
         onPointerDown={(e) => {
-          if (e.target === svgRef.current) {
-            setPanStart({ x: e.clientX, y: e.clientY });
-          }
+          setPanStart({ x: e.clientX, y: e.clientY });
         }}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -371,7 +486,6 @@ export default function ForceGraph({
                   onSelectNode(node);
                 }}
               >
-                {/* Halo glow ring */}
                 {(isPrimaryFocus || isNeighbor) && (
                   <circle
                     r={node.radius + (isPrimaryFocus ? 4.5 : 2)}
@@ -383,7 +497,6 @@ export default function ForceGraph({
                   />
                 )}
 
-                {/* Base circle */}
                 <circle
                   r={node.radius}
                   fill="#151722"
@@ -391,7 +504,6 @@ export default function ForceGraph({
                   strokeWidth={isPrimaryFocus ? 2.8 : 2}
                 />
 
-                {/* Circular Movie Poster or clean dark cover fallback */}
                 {node.poster_url ? (
                   <image
                     href={node.poster_url}
@@ -419,7 +531,6 @@ export default function ForceGraph({
                   </g>
                 )}
 
-                {/* Clean Title Pill (no raw user counts) */}
                 {isPrimaryFocus || isNeighbor ? (
                   <g transform={`translate(0, ${node.radius + 15})`} pointerEvents="none">
                     <rect

@@ -25,7 +25,7 @@ def _visibility_filter(current_user: UserPublic | None) -> dict:
 
 @router.get("/")
 def list_movies(
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=200, ge=1, le=2000),
     current_user: UserPublic | None = Depends(get_optional_user),
 ):
     db = get_mongo_db()

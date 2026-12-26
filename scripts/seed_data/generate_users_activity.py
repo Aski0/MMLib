@@ -60,7 +60,7 @@ def score_match(movie: dict, archetype: dict) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Wygeneruj syntetycznych użytkowników i ich aktywność.")
-    parser.add_argument("--users", type=int, default=60, help="Liczba syntetycznych użytkowników (domyślnie 60)")
+    parser.add_argument("--users", type=int, default=150, help="Liczba syntetycznych użytkowników (domyślnie 150)")
     parser.add_argument("--seed", type=int, default=42, help="Ziarno losowości dla powtarzalności")
     args = parser.parse_args()
 
@@ -98,9 +98,12 @@ def main() -> None:
             }
         )
 
-        # Weighted sampling so users cluster around their preferred genres/media types
-        weights = [score_match(m, archetype) for m in catalog]
-        picks_count = min(len(catalog), random.randint(8, 18))
+        # Weighted sampling (with popularity skew so top hits naturally exceed the 5% Explore threshold!)
+        weights = [
+            score_match(m, archetype) * (2.6 if m_idx % 7 == 0 else 1.0)
+            for m_idx, m in enumerate(catalog)
+        ]
+        picks_count = min(len(catalog), random.randint(14, 28))
         chosen_indices: set[int] = set()
         attempts = 0
         while len(chosen_indices) < picks_count and attempts < picks_count * 10:

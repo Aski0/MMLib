@@ -72,7 +72,7 @@ def sync_graph_to_neo4j() -> None:
             )
 
 
-def get_explore_graph(*, resync: bool = False, min_pct: float = 5.0) -> ExploreGraphResponse:
+def get_explore_graph(*, resync: bool = False, min_pct: float = 1.0) -> ExploreGraphResponse:
     """Build an anonymized title-to-title co-watched graph excluding titles below min_pct% of users."""
     driver = get_neo4j_driver()
 
@@ -112,15 +112,15 @@ def get_explore_graph(*, resync: bool = False, min_pct: float = 5.0) -> ExploreG
         )
         raw_rows = [r.data() for r in film_records]
 
-        # Apply the >= min_pct% threshold (default 5%)
+        # Apply the > min_pct% threshold (strictly above 1% by default)
         qualified_rows: list[tuple[dict, float]] = []
         for r in raw_rows:
             if r.get("id_movie") is None:
                 continue
             audience = int(r.get("audience_count") or 0)
-            pct = round((audience / total_users) * 100.0, 1) if total_users > 0 else 0.0
-            if pct >= min_pct:
-                qualified_rows.append((r, pct))
+            pct = round((audience / total_users) * 100.0, 2) if total_users > 0 else 0.0
+            if pct > min_pct:
+                qualified_rows.append((r, round(pct, 1)))
 
         movie_ids = [r["id_movie"] for r, _ in qualified_rows]
 
@@ -165,14 +165,14 @@ def get_explore_graph(*, resync: bool = False, min_pct: float = 5.0) -> ExploreG
                 ids=movie_ids,
             )
             for r in co_records:
-                strength_pct = round((int(r["shared"]) / total_users) * 100.0, 1)
-                if strength_pct >= min_pct:
+                strength_pct = round((int(r["shared"]) / total_users) * 100.0, 2)
+                if strength_pct > min_pct:
                     edges.append(
                         GraphEdge(
                             id=f"co-{r['m1']}-{r['m2']}",
                             source=f"film-{r['m1']}",
                             target=f"film-{r['m2']}",
-                            strength=strength_pct,
+                            strength=round(strength_pct, 1),
                         )
                     )
 

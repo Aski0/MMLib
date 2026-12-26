@@ -32,7 +32,7 @@ export interface ExploreGraphResponse {
 }
 
 export const eksplorujApi = {
-  getGraph: (resync = false, minPct = 5) =>
+  getGraph: (resync = false, minPct = 1) =>
     apiRequest<ExploreGraphResponse>(
       `/api/eksploruj/graf?resync=${String(resync)}&min_pct=${encodeURIComponent(String(minPct))}`
     ),

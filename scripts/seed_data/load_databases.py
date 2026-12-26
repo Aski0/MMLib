@@ -1,7 +1,8 @@
-"""Load catalog.json and synthetic_activity.json consistently into PostgreSQL, MongoDB, and Neo4j.
+"""Batch-load ~1000+ productions and synthetic user activity into PostgreSQL, MongoDB, and Neo4j.
+
+Uses batched inserts, MongoDB bulk_write, and Neo4j UNWIND so 1000+ items load in just a few seconds.
 
 Usage:
-    backend\\.venv\\Scripts\\python.exe scripts/seed_data/load_databases.py
     backend\\.venv\\Scripts\\python.exe scripts/seed_data/load_databases.py --reset
 """
 
@@ -15,6 +16,8 @@ import sys
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT_DIR / "backend"))
+
+from pymongo import UpdateOne  # noqa: E402
 
 from app.db.mongo import get_mongo_db  # noqa: E402
 from app.db.neo4j import get_neo4j_driver  # noqa: E402
@@ -43,7 +46,6 @@ def reset_all_databases() -> None:
                 RESTART IDENTITY CASCADE;
                 """
             )
-            # Keep non-demo real accounts intact, only remove synthetic demo accounts
             cur.execute("DELETE FROM uzytkownicy WHERE email LIKE '%@mymovielib.local';")
             conn.commit()
 
@@ -54,6 +56,11 @@ def reset_all_databases() -> None:
     driver = get_neo4j_driver()
     with driver.session() as session:
         session.run("MATCH (n) DETACH DELETE n")
+
+
+def chunked(seq: list, size: int):
+    for i in range(0, len(seq), size):
+        yield seq[i : i + size]
 
 
 def main() -> None:
@@ -83,7 +90,7 @@ def main() -> None:
     user_id_map: dict[int, int] = {}
     movie_id_map: dict[int, int] = {}
 
-    print("1/3 Ładowanie do PostgreSQL...")
+    print(f"1/3 Ładowanie do PostgreSQL ({len(catalog)} produkcji, {len(activity['users'])} użytkowników)...")
     with get_pg_connection() as conn:
         with conn.cursor() as cur:
             for u in activity["users"]:
@@ -109,21 +116,28 @@ def main() -> None:
                 )
                 movie_id_map[idx] = cur.fetchone()["id_movie"]
 
-            for entry in activity["list_entries"]:
-                uid = user_id_map[entry["user_temp_id"]]
-                mid = movie_id_map[entry["movie_idx"]]
-                cur.execute(
-                    """
-                    INSERT INTO lista_uzytkownika (id_user, id_movie, status, updated_at)
-                    VALUES (%s, %s, %s, %s)
-                    ON CONFLICT (id_user, id_movie) DO UPDATE SET status = EXCLUDED.status;
-                    """,
-                    (uid, mid, entry["status"], entry["updated_at"]),
+            list_params = [
+                (
+                    user_id_map[entry["user_temp_id"]],
+                    movie_id_map[entry["movie_idx"]],
+                    entry["status"],
+                    entry["updated_at"],
                 )
+                for entry in activity["list_entries"]
+            ]
+            cur.executemany(
+                """
+                INSERT INTO lista_uzytkownika (id_user, id_movie, status, updated_at)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (id_user, id_movie) DO UPDATE SET status = EXCLUDED.status;
+                """,
+                list_params,
+            )
             conn.commit()
 
-    print("2/3 Ładowanie do MongoDB...")
+    print("2/3 Ładowanie wsadowe do MongoDB (bulk_write)...")
     mongo_db = get_mongo_db()
+    film_ops: list[UpdateOne] = []
     for idx, m in enumerate(catalog):
         mid = movie_id_map[idx]
         doc: dict = {
@@ -139,72 +153,103 @@ def main() -> None:
             doc["releaseYear"] = int(m["release_year"])
         if m.get("poster_url"):
             doc["posterUrl"] = m["poster_url"]
+        film_ops.append(UpdateOne({"id_movie": mid}, {"$set": doc}, upsert=True))
 
-        mongo_db.filmy.update_one({"id_movie": mid}, {"$set": doc}, upsert=True)
+    for batch in chunked(film_ops, 500):
+        mongo_db.filmy.bulk_write(batch, ordered=False)
 
+    rating_ops: list[UpdateOne] = []
     for r in activity["ratings"]:
         uid = user_id_map[r["user_temp_id"]]
         mid = movie_id_map[r["movie_idx"]]
         dt = datetime.fromisoformat(r["created_at"])
-        mongo_db.oceny_komentarze.update_one(
-            {"id_movie": mid, "id_user": uid},
-            {
-                "$set": {
-                    "id_movie": mid,
-                    "id_user": uid,
-                    "username": r["username"],
-                    "oceny": r["oceny"],
-                    "ocena_ogolna": r["ocena_ogolna"],
-                    "komentarz": r.get("komentarz") or "",
-                    "created_at": dt,
-                    "updated_at": dt,
-                }
-            },
-            upsert=True,
+        rating_ops.append(
+            UpdateOne(
+                {"id_movie": mid, "id_user": uid},
+                {
+                    "$set": {
+                        "id_movie": mid,
+                        "id_user": uid,
+                        "username": r["username"],
+                        "oceny": r["oceny"],
+                        "ocena_ogolna": r["ocena_ogolna"],
+                        "komentarz": r.get("komentarz") or "",
+                        "created_at": dt,
+                        "updated_at": dt,
+                    }
+                },
+                upsert=True,
+            )
         )
 
-    print("3/3 Ładowanie grafu do Neo4j...")
+    for batch in chunked(rating_ops, 500):
+        mongo_db.oceny_komentarze.bulk_write(batch, ordered=False)
+
+    print("3/3 Ładowanie wsadowe grafu do Neo4j (UNWIND)...")
     driver = get_neo4j_driver()
+    film_rows = [
+        {
+            "id_movie": movie_id_map[idx],
+            "title": m["title"],
+            "media_type": m["media_type"],
+            "release_year": m.get("release_year"),
+            "tags": m.get("tags") or [],
+        }
+        for idx, m in enumerate(catalog)
+    ]
+
+    watched_rows = []
+    to_watch_rows = []
+    for entry in activity["list_entries"]:
+        item = {
+            "id_user": user_id_map[entry["user_temp_id"]],
+            "id_movie": movie_id_map[entry["movie_idx"]],
+        }
+        if entry["status"] == "already_watched":
+            watched_rows.append(item)
+        else:
+            to_watch_rows.append(item)
+
     with driver.session() as session:
-        for idx, m in enumerate(catalog):
-            mid = movie_id_map[idx]
+        for batch in chunked(film_rows, 250):
             session.run(
                 """
-                MERGE (f:Film {id_movie: $id_movie})
-                SET f.title = $title,
-                    f.media_type = $media_type,
-                    f.release_year = $release_year,
+                UNWIND $rows AS row
+                MERGE (f:Film {id_movie: row.id_movie})
+                SET f.title = row.title,
+                    f.media_type = row.media_type,
+                    f.release_year = row.release_year,
                     f.is_public = true
+                WITH f, row
+                UNWIND row.tags AS tag
+                MERGE (t:Tag {name: tag})
+                MERGE (f)-[:MA_TAG]->(t)
                 """,
-                id_movie=mid,
-                title=m["title"],
-                media_type=m["media_type"],
-                release_year=m.get("release_year"),
+                rows=batch,
             )
-            for tag in m.get("tags") or []:
-                session.run(
-                    """
-                    MATCH (f:Film {id_movie: $id_movie})
-                    MERGE (t:Tag {name: $tag})
-                    MERGE (f)-[:MA_TAG]->(t)
-                    """,
-                    id_movie=mid,
-                    tag=tag,
-                )
 
-        for entry in activity["list_entries"]:
-            uid = user_id_map[entry["user_temp_id"]]
-            mid = movie_id_map[entry["movie_idx"]]
-            rel = "OBEJRZAL" if entry["status"] == "already_watched" else "DO_OBEJRZENIA"
+        for batch in chunked(watched_rows, 500):
             session.run(
-                f"""
-                MERGE (u:Uzytkownik {{id_user: $id_user}})
-                WITH u
-                MATCH (f:Film {{id_movie: $id_movie}})
-                MERGE (u)-[:{rel}]->(f)
+                """
+                UNWIND $rows AS row
+                MERGE (u:Uzytkownik {id_user: row.id_user})
+                WITH u, row
+                MATCH (f:Film {id_movie: row.id_movie})
+                MERGE (u)-[:OBEJRZAL]->(f)
                 """,
-                id_user=uid,
-                id_movie=mid,
+                rows=batch,
+            )
+
+        for batch in chunked(to_watch_rows, 500):
+            session.run(
+                """
+                UNWIND $rows AS row
+                MERGE (u:Uzytkownik {id_user: row.id_user})
+                WITH u, row
+                MATCH (f:Film {id_movie: row.id_movie})
+                MERGE (u)-[:DO_OBEJRZENIA]->(f)
+                """,
+                rows=batch,
             )
 
     print(

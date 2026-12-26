@@ -19,7 +19,7 @@ export default function ExplorePage() {
 
   const { data, isLoading, isFetching, error } = useQuery({
     queryKey: ["explore-graph", resyncNonce],
-    queryFn: () => eksplorujApi.getGraph(resyncNonce > 0, 5),
+    queryFn: () => eksplorujApi.getGraph(resyncNonce > 0, 1),
     retry: false,
   });
 
@@ -189,7 +189,7 @@ export default function ExplorePage() {
 
               {coWatchedNeighbors.length === 0 && (
                 <p className="text-xs text-neutral-500">
-                  Ten tytuł nie ma jeszcze powiązań powyżej progu 5%.
+                  Ten tytuł nie ma jeszcze powiązań powyżej progu 1%.
                 </p>
               )}
             </div>
@@ -221,7 +221,7 @@ export default function ExplorePage() {
             </span>
             <span className="inline-flex items-center gap-1 text-[11px] text-neutral-600">
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
-              Próg widoczności: &ge; {data?.stats.min_threshold_pct ?? 5}% widowni
+              Próg widoczności: &gt; {data?.stats.min_threshold_pct ?? 1}% widowni
             </span>
           </div>
 
@@ -292,7 +292,7 @@ export default function ExplorePage() {
                     Dokument
                   </span>
                   <span className="ml-auto text-[10px] text-neutral-500">
-                    Rozmiar okręgu = popularność &bull; Uwzględniane pozycje &ge; 5%
+                    Rozmiar okręgu = popularność &bull; Uwzględniane pozycje &gt; 1%
                   </span>
                 </div>
               )}

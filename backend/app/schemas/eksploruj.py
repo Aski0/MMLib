@@ -23,7 +23,7 @@ class GraphEdge(BaseModel):
 class GraphStats(BaseModel):
     films: int
     co_watched_links: int
-    min_threshold_pct: float = 5.0
+    min_threshold_pct: float = 1.0
 
 
 class ExploreGraphResponse(BaseModel):

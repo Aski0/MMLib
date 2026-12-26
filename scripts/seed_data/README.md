@@ -5,22 +5,22 @@ Ten katalog zawiera 3-etapowy pipeline do zasilania **MyMovieLib** prawdziwymi p
 ## Źródła prawdziwych produkcji i okładek
 
 1. **Tryb bez klucza API (domyślny — działa od razu):**
-   * **iTunes Search API** → prawdziwe filmy (`FILM`) i dokumenty (`DOKUMENT`) z okładkami `600x600`
-   * **TVMaze API** → popularne seriale (`SERIAL`) z okładkami i opisami
-   * **Jikan API (MyAnimeList)** → topowe anime (`ANIME`) z okładkami, studiami i gatunkami
+   * **iTunes Search API + SampleAPIs** → prawdziwe filmy (`FILM`) i dokumenty (`DOKUMENT`) z okładkami HD / IMDb
+   * **TVMaze API** → popularne seriale (`SERIAL`) i dokumenty (`DOKUMENT`) z okładkami i opisami
+   * **AniList GraphQL API** → topowe anime (`ANIME`) z okładkami, studiami i gatunkami
 2. **Tryb TMDB (opcjonalny — polskie opisy i okładki `w500`):**
    * Wystarczy ustawić darmowy klucz: `$env:TMDB_API_KEY="twoj_klucz"` przed uruchomieniem `fetch_catalog.py`.
 
 ## Uruchomienie krok po kroku (PowerShell z katalogu głównego repo)
 
 ```powershell
-# 1. Pobierz ok. 85-100 prawdziwych tytułów z okładkami -> scripts/seed_data/data/catalog.json
-backend\.venv\Scripts\python.exe scripts\seed_data\fetch_catalog.py --limit-per-type 25
+# 1. Pobierz ~1000 prawdziwych tytułów z okładkami -> scripts/seed_data/data/catalog.json
+backend\.venv\Scripts\python.exe scripts\seed_data\fetch_catalog.py --target 1000
 
-# 2. Wygeneruj syntetycznych użytkowników w klastrach gustów -> scripts/seed_data/data/synthetic_activity.json
-backend\.venv\Scripts\python.exe scripts\seed_data\generate_users_activity.py --users 60
+# 2. Wygeneruj 150 syntetycznych użytkowników w klastrach gustów -> scripts/seed_data/data/synthetic_activity.json
+backend\.venv\Scripts\python.exe scripts\seed_data\generate_users_activity.py --users 150
 
-# 3. Załaduj wszystko spójnie do PostgreSQL, MongoDB i Neo4j
+# 3. Załaduj wsadowo do PostgreSQL, MongoDB i Neo4j (kilka sekund!)
 #    Flaga --reset czyści stare dane testowe (zachowuje Twoje prywatne konto!)
 backend\.venv\Scripts\python.exe scripts\seed_data\load_databases.py --reset
 ```

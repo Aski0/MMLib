@@ -9,10 +9,10 @@ router = APIRouter()
 @router.get("/graf", response_model=ExploreGraphResponse)
 def explore_graph(
     min_pct: float = Query(
-        default=5.0,
+        default=1.0,
         ge=0.0,
         le=100.0,
-        description="Minimalny próg procentowy popularności tytułu (domyślnie 5%)",
+        description="Minimalny próg procentowy popularności tytułu (domyślnie 1%)",
     ),
     resync: bool = Query(
         default=False,
