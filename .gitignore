@@ -47,3 +47,6 @@ desktop.ini
 
 # Logs
 *.log
+
+# Generated seed datasets (regenerate via scripts/seed_data/)
+scripts/seed_data/data/

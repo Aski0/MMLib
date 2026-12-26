@@ -6,6 +6,8 @@ CREATE TABLE IF NOT EXISTS uzytkownicy (
     email         VARCHAR(255) NOT NULL UNIQUE,
     password_hash TEXT         NOT NULL,
     role          VARCHAR(16)  NOT NULL DEFAULT 'USER' CHECK (role IN ('USER', 'ADMIN')),
+    auth_provider VARCHAR(32)  NOT NULL DEFAULT 'LOCAL' CHECK (auth_provider IN ('LOCAL', 'GOOGLE')),
+    google_sub    VARCHAR(255) UNIQUE,
     created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
@@ -14,6 +16,8 @@ CREATE TABLE IF NOT EXISTS filmy (
     title         VARCHAR(255) NOT NULL,
     media_type    VARCHAR(16)  NOT NULL CHECK (media_type IN ('FILM', 'SERIAL', 'ANIME', 'DOKUMENT')),
     release_year  INT          CHECK (release_year BETWEEN 1888 AND 2100),
+    is_public     BOOLEAN      NOT NULL DEFAULT TRUE,
+    created_by    INT          REFERENCES uzytkownicy(id_user) ON DELETE SET NULL,
     created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
@@ -28,13 +32,26 @@ CREATE TABLE IF NOT EXISTS lista_uzytkownika (
 CREATE TABLE IF NOT EXISTS propozycje_filmu (
     id_propozycji SERIAL PRIMARY KEY,
     id_user       INT          NOT NULL REFERENCES uzytkownicy(id_user) ON DELETE CASCADE,
+    id_movie      INT          REFERENCES filmy(id_movie) ON DELETE SET NULL,
     title         VARCHAR(255) NOT NULL,
     media_type    VARCHAR(16)  NOT NULL CHECK (media_type IN ('FILM', 'SERIAL', 'ANIME', 'DOKUMENT')),
     release_year  INT          CHECK (release_year BETWEEN 1888 AND 2100),
     description   TEXT,
+    poster_url    TEXT,
+    cast_members  JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    tags          JSONB        NOT NULL DEFAULT '[]'::jsonb,
     status        VARCHAR(16)  NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
     created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     reviewed_at   TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS propozycje_wiadomosci (
+    id_message    SERIAL PRIMARY KEY,
+    id_propozycji INT         NOT NULL REFERENCES propozycje_filmu(id_propozycji) ON DELETE CASCADE,
+    sender_id     INT         NOT NULL REFERENCES uzytkownicy(id_user) ON DELETE CASCADE,
+    sender_role   VARCHAR(16) NOT NULL CHECK (sender_role IN ('USER', 'ADMIN')),
+    message       TEXT        NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS outbox_events (

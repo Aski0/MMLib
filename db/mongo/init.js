@@ -44,10 +44,10 @@ db.createCollection("oceny_komentarze", {
           bsonType: "object",
           required: ["postacie", "fabula", "muzyka", "sceneria"],
           properties: {
-            postacie: { bsonType: ["int", "double"], minimum: 1, maximum: 10 },
-            fabula: { bsonType: ["int", "double"], minimum: 1, maximum: 10 },
-            muzyka: { bsonType: ["int", "double"], minimum: 1, maximum: 10 },
-            sceneria: { bsonType: ["int", "double"], minimum: 1, maximum: 10 }
+            postacie: { bsonType: ["int", "double"], minimum: 0, maximum: 10 },
+            fabula: { bsonType: ["int", "double"], minimum: 0, maximum: 10 },
+            muzyka: { bsonType: ["int", "double"], minimum: 0, maximum: 10 },
+            sceneria: { bsonType: ["int", "double"], minimum: 0, maximum: 10 }
           }
         },
         komentarz: { bsonType: "string" },

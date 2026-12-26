@@ -9,6 +9,13 @@ class Settings(BaseSettings):
     neo4j_user: str = "neo4j"
     neo4j_password: str = "adminpassword"
 
+    # Auth & JWT
+    jwt_secret: str = "dev-mymovielib-change-me-in-production"
+    jwt_expire_minutes: int = 60 * 24 * 7  # 7 days
+
+    # Google OAuth (optional in local dev; enables real Google Identity Services when set)
+    google_client_id: str = ""
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
